@@ -21,8 +21,13 @@ function translateAuthError(error, fallbackMessage) {
   if (message.includes('password should be at least')) {
     return 'A senha deve ter pelo menos 6 caracteres.';
   }
-  if (message.includes('unable to validate email address') || message.includes('invalid email')) {
-    return 'Informe um e-mail válido.';
+  if (
+    error?.code === 'email_address_invalid' ||
+    message.includes('unable to validate email address') ||
+    message.includes('invalid email') ||
+    (message.includes('email address') && message.includes('is invalid'))
+  ) {
+    return 'Este e-mail foi recusado pelo Supabase (verifique se o e-mail é válido ou desative "Confirm email" no painel do Supabase).';
   }
   if (message.includes('too many requests') || message.includes('rate limit')) {
     return 'Muitas tentativas. Aguarde um instante e tente novamente.';
