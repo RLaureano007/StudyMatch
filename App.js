@@ -1,10 +1,36 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from './src/lib/supabase';
 import LoginScreen from './src/screens/LoginScreen';
 import SignupScreen from './src/screens/SignupScreen';
 import MainAppScreen from './src/screens/MainAppScreen';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const DEFAULT_PROFILE = {
+  course: 'Desenvolvimento de Sistemas',
+  subject: 'Banco de Dados',
+  difficulty: true,
+  skills: ['Lógica de programação', 'JavaScript'],
+  interests: ['Banco de dados', 'Desenvolvimento web'],
+};
+
+const DEFAULT_GROUPS = [
+  { id: 'group-1', name: 'Revisão de Banco de Dados', subject: 'Banco de Dados', link: 'https://meet.google.com/' },
+  { id: 'group-2', name: 'Programação em equipe', subject: 'Desenvolvimento de Sistemas', link: 'https://meet.google.com/' },
+];
+
+const DEFAULT_MATERIALS = [
+  { id: 'material-1', title: 'Resumo de SQL', subject: 'Banco de Dados', link: 'https://docs.google.com/' },
+  { id: 'material-2', title: 'Exercícios de lógica', subject: 'Lógica de Programação', link: 'https://drive.google.com/' },
+];
+
+function createDefaultProfile() {
+  return {
+    ...DEFAULT_PROFILE,
+    skills: [...DEFAULT_PROFILE.skills],
+    interests: [...DEFAULT_PROFILE.interests],
+  };
+}
 
 function translateAuthError(error, fallbackMessage) {
   const message = error?.message?.toLowerCase() || '';
@@ -47,6 +73,11 @@ function getDisplayName(user) {
   return '';
 }
 
+function getUserConnectedPartners(user) {
+  const saved = user?.user_metadata?.connected_partners;
+  return Array.isArray(saved) ? saved : [];
+}
+
 export default function App() {
   const [screen, setScreen] = useState('login');
   const [activeTab, setActiveTab] = useState('partners');
@@ -57,32 +88,58 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
-  const [profile, setProfile] = useState({
-    course: 'Desenvolvimento de Sistemas',
-    subject: 'Banco de Dados',
-    difficulty: true,
-    skills: ['Lógica de programação', 'JavaScript'],
-    interests: ['Banco de dados', 'Desenvolvimento web'],
-  });
-  const [groups, setGroups] = useState([
-    { id: 'group-1', name: 'Revisão de Banco de Dados', subject: 'Banco de Dados', link: 'https://meet.google.com/' },
-    { id: 'group-2', name: 'Programação em equipe', subject: 'Desenvolvimento de Sistemas', link: 'https://meet.google.com/' },
-  ]);
-  const [materials, setMaterials] = useState([
-    { id: 'material-1', title: 'Resumo de SQL', subject: 'Banco de Dados', link: 'https://docs.google.com/' },
-    { id: 'material-2', title: 'Exercícios de lógica', subject: 'Lógica de Programação', link: 'https://drive.google.com/' },
-  ]);
-  const [connectedPartners, setConnectedPartners] = useState([]);
+  const [profile, setProfile] = useState(createDefaultProfile);
+  const [groups, setGroups] = useState(DEFAULT_GROUPS);
+  const [materials, setMaterials] = useState(DEFAULT_MATERIALS);
+  const [connectedPartners, setConnectedPartnersState] = useState([]);
+  const currentUserIdRef = useRef(null);
 
-  const applyAuthenticatedUser = (user) => {
-    setName(getDisplayName(user));
-    setEmail(user?.email ?? '');
+  const resetUserState = () => {
+    currentUserIdRef.current = null;
+    setName('');
     setPassword('');
     setConfirmPassword('');
-    setAuthError('');
-    setAuthMessage('');
+    setProfile(createDefaultProfile());
+    setGroups(DEFAULT_GROUPS);
+    setMaterials(DEFAULT_MATERIALS);
+    setConnectedPartnersState([]);
     setActiveTab('partners');
-    setScreen('app');
+  };
+
+  const applyAuthenticatedUser = (user, { navigateToApp = true } = {}) => {
+    const isNewUser = currentUserIdRef.current !== user?.id;
+    currentUserIdRef.current = user?.id ?? null;
+
+    setName(getDisplayName(user));
+    setEmail(user?.email ?? '');
+    setConnectedPartnersState(getUserConnectedPartners(user));
+
+    if (isNewUser) {
+      setProfile(createDefaultProfile());
+      setGroups(DEFAULT_GROUPS);
+      setMaterials(DEFAULT_MATERIALS);
+    }
+
+    if (navigateToApp) {
+      setPassword('');
+      setConfirmPassword('');
+      setAuthError('');
+      setAuthMessage('');
+      setActiveTab('partners');
+      setScreen('app');
+    }
+  };
+
+  const setConnectedPartners = (updater) => {
+    setConnectedPartnersState((current) => {
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      if (currentUserIdRef.current) {
+        supabase.auth.updateUser({
+          data: { connected_partners: next },
+        });
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -98,10 +155,14 @@ export default function App() {
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       if (event === 'SIGNED_OUT') {
-        setPassword('');
-        setConfirmPassword('');
-        setActiveTab('partners');
+        resetUserState();
         setScreen('login');
+        return;
+      }
+      if (event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') {
+        if (session?.user) {
+          applyAuthenticatedUser(session.user, { navigateToApp: false });
+        }
         return;
       }
       if (session?.user) {
@@ -222,9 +283,7 @@ export default function App() {
     try {
       await supabase.auth.signOut();
     } finally {
-      setPassword('');
-      setConfirmPassword('');
-      setActiveTab('partners');
+      resetUserState();
       setAuthError('');
       setAuthMessage('');
       setScreen('login');
