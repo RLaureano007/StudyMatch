@@ -1,7 +1,46 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { supabase } from './src/lib/supabase';
 import LoginScreen from './src/screens/LoginScreen';
 import SignupScreen from './src/screens/SignupScreen';
 import MainAppScreen from './src/screens/MainAppScreen';
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function translateAuthError(error, fallbackMessage) {
+  const message = error?.message?.toLowerCase() || '';
+
+  if (message.includes('invalid login credentials')) {
+    return 'E-mail ou senha incorretos.';
+  }
+  if (message.includes('email not confirmed')) {
+    return 'Confirme seu e-mail antes de entrar.';
+  }
+  if (message.includes('user already registered')) {
+    return 'Este e-mail já está cadastrado.';
+  }
+  if (message.includes('password should be at least')) {
+    return 'A senha deve ter pelo menos 6 caracteres.';
+  }
+  if (message.includes('unable to validate email address') || message.includes('invalid email')) {
+    return 'Informe um e-mail válido.';
+  }
+  if (message.includes('too many requests') || message.includes('rate limit')) {
+    return 'Muitas tentativas. Aguarde um instante e tente novamente.';
+  }
+
+  return error?.message || fallbackMessage;
+}
+
+function getDisplayName(user) {
+  const metadataName = user?.user_metadata?.full_name || user?.user_metadata?.name;
+  if (typeof metadataName === 'string' && metadataName.trim()) {
+    return metadataName.trim();
+  }
+  if (typeof user?.email === 'string' && user.email.includes('@')) {
+    return user.email.split('@')[0];
+  }
+  return '';
+}
 
 export default function App() {
   const [screen, setScreen] = useState('login');
@@ -11,6 +50,8 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authMessage, setAuthMessage] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
   const [profile, setProfile] = useState({
     course: 'Desenvolvimento de Sistemas',
     subject: 'Banco de Dados',
@@ -28,26 +69,96 @@ export default function App() {
   ]);
   const [connectedPartners, setConnectedPartners] = useState([]);
 
-  const login = () => {
-    if (!name.trim() || !email.trim() || !password) {
-      setAuthError('Preencha seu nome, e-mail e senha para entrar.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setAuthError('Informe um e-mail válido.');
-      return;
-    }
+  const applyAuthenticatedUser = (user) => {
+    setName(getDisplayName(user));
+    setEmail(user?.email ?? '');
+    setPassword('');
+    setConfirmPassword('');
     setAuthError('');
+    setAuthMessage('');
     setActiveTab('partners');
     setScreen('app');
   };
 
-  const createAccount = () => {
-    if (!name.trim() || !email.trim() || !password || !confirmPassword) {
+  useEffect(() => {
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!mounted || !session?.user) return;
+      applyAuthenticatedUser(session.user);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+      if (event === 'SIGNED_OUT') {
+        setPassword('');
+        setConfirmPassword('');
+        setActiveTab('partners');
+        setScreen('login');
+        return;
+      }
+      if (session?.user) {
+        applyAuthenticatedUser(session.user);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const login = async () => {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!normalizedEmail || !password) {
+      setAuthError('Preencha seu e-mail e senha para entrar.');
+      return;
+    }
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      setAuthError('Informe um e-mail válido.');
+      return;
+    }
+
+    setAuthLoading(true);
+    setAuthError('');
+    setAuthMessage('');
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (error) {
+        setAuthError(translateAuthError(error, 'Não foi possível entrar.'));
+        return;
+      }
+
+      if (!data?.session || !data?.user) {
+        setAuthError('Sessão inválida. Tente entrar novamente.');
+        return;
+      }
+
+      applyAuthenticatedUser(data.user);
+    } catch {
+      setAuthError('Erro de conexão ao tentar entrar. Tente novamente.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const createAccount = async () => {
+    const trimmedName = name.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!trimmedName || !normalizedEmail || !password || !confirmPassword) {
       setAuthError('Preencha todos os campos para criar sua conta.');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
       setAuthError('Informe um e-mail válido.');
       return;
     }
@@ -59,24 +170,76 @@ export default function App() {
       setAuthError('As senhas não conferem.');
       return;
     }
+
+    setAuthLoading(true);
     setAuthError('');
-    setActiveTab('partners');
-    setScreen('app');
+    setAuthMessage('');
+
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password,
+        options: {
+          data: {
+            full_name: trimmedName,
+            name: trimmedName,
+          },
+        },
+      });
+
+      if (error) {
+        setAuthError(translateAuthError(error, 'Não foi possível criar sua conta.'));
+        return;
+      }
+
+      if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setAuthError('Este e-mail já está cadastrado.');
+        return;
+      }
+
+      if (data?.session && data?.user) {
+        applyAuthenticatedUser(data.user);
+        return;
+      }
+
+      setPassword('');
+      setConfirmPassword('');
+      setAuthMessage('Conta criada! Verifique seu e-mail para confirmar o cadastro antes de entrar.');
+      setScreen('login');
+    } catch {
+      setAuthError('Erro de conexão ao criar conta. Tente novamente.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const logout = async () => {
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      setPassword('');
+      setConfirmPassword('');
+      setActiveTab('partners');
+      setAuthError('');
+      setAuthMessage('');
+      setScreen('login');
+    }
   };
 
   if (screen === 'login') {
     return (
       <LoginScreen
-        name={name}
         email={email}
         password={password}
-        setName={setName}
         setEmail={setEmail}
         setPassword={setPassword}
         error={authError}
+        infoMessage={authMessage}
+        loading={authLoading}
         onLogin={login}
         onCreate={() => {
           setAuthError('');
+          setAuthMessage('');
           setScreen('signup');
         }}
       />
@@ -95,9 +258,11 @@ export default function App() {
         confirmPassword={confirmPassword}
         setConfirmPassword={setConfirmPassword}
         error={authError}
+        loading={authLoading}
         onCreate={createAccount}
         onBack={() => {
           setAuthError('');
+          setAuthMessage('');
           setScreen('login');
         }}
       />
@@ -108,11 +273,7 @@ export default function App() {
     <MainAppScreen
       activeTab={activeTab}
       setActiveTab={setActiveTab}
-      onLogout={() => {
-        setActiveTab('partners');
-        setAuthError('');
-        setScreen('login');
-      }}
+      onLogout={logout}
       name={name}
       setName={setName}
       email={email}

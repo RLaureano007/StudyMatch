@@ -139,4 +139,13 @@ export const authStyles = StyleSheet.create({
     lineHeight: 16,
     marginBottom: 10,
   },
+  successText: {
+    color: '#15803D',
+    fontSize: 11,
+    lineHeight: 16,
+    marginBottom: 10,
+  },
+  buttonDisabled: {
+    opacity: 0.6,
+  },
 });
